@@ -1,0 +1,1242 @@
+{
+  "name": "CLIENT_QR_Order_V1",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "const orderData = $('Code - Generate Order ID').first().json;\n\nconst orderId = orderData.order_id || 'UNKNOWN';\nconst tableNumber = orderData.table_number || 'N/A';\nconst items = orderData.items || [];\nconst orderTotal = orderData.order_total || 0;\nconst timestamp = new Date().toLocaleString('es-ES', { timeZone: 'Atlantic/Canary' });\n\nlet itemLines = '';\nfor (const item of items) {\n  const qty = parseInt(item.quantity) || 1;\n  const price = parseFloat(item.price) || 0;\n  itemLines += `  - ${item.name} x${qty} @ €${price.toFixed(2)}\\n`;\n}\n\n// S259 (C-5): this node receives ONLY the station tickets whose printer was not online.\nconst offline = $input.all().map(i => i.json);\nconst stationList = offline.map(o => `${o.station_label || 'COCINA'} (PrintNode ${o.printer_id})`).join(', ');\nconst stationNames = offline.map(o => o.station_label || 'COCINA').join(', ');\n\nconst subject = `⚠️ CLIENT — Printer Offline (${stationNames}) | Order ${orderId} not yet printed`;\n\nconst body = `⚠️ PRINTER OFFLINE ALERT\n\nOrder ID:  ${orderId}\nTable:     ${tableNumber}\nChannel:   QR\nTotal:     €${orderTotal.toFixed(2)}\nTime:      ${timestamp}\n\nItems:\n${itemLines}\nStation printer offline when this order arrived: ${stationList}.\nThat station's ticket has been queued in PrintNode and will print \nautomatically when the printer comes back online.\n\nACTION: Check that printer (power / USB cable / WiFi).\nIf urgent, reprint manually from the dashboard (open your saved staff link).`;\n\nreturn [{ json: { subject, body } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1248,
+        80
+      ],
+      "id": "0bfe0643-622a-4d0b-ba26-5a734814d5c9",
+      "name": "Code - Format Fallback Email"
+    },
+    {
+      "parameters": {
+        "fromEmail": "REPLACE_WITH_ALERT_EMAIL",
+        "toEmail": "REPLACE_WITH_ALERT_EMAIL",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.body }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        -1024,
+        80
+      ],
+      "id": "4dcf4584-eb9c-4b53-9c65-c389cbb52fad",
+      "name": "Send - PrintNode Fallback",
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_ME",
+          "name": "SMTP (alerts)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "CLIENT-qr-order",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -5264,
+        128
+      ],
+      "id": "821c7a4f-deb9-48d7-b952-74be33d69dcb",
+      "name": "Webhook - QR Order"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "05e20143-81c6-4c12-8d16-fe503009288f",
+              "leftValue": "={{ $json.body.token }}",
+              "rightValue": "REPLACE_WITH_STATIC_TOKEN",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -5040,
+        128
+      ],
+      "id": "d4fbbab3-aa11-4545-b332-444091a66f26",
+      "name": "If - Token Valid"
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR_PROJECT.supabase.co/rest/v1/CLIENT_Order?select=order_num&order=order_num.desc&limit=1",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -3856,
+        -80
+      ],
+      "id": "e40140d6-1e66-4d22-9eed-09e8a28675aa",
+      "name": "HTTP - Get Max Order Num",
+      "alwaysOutputData": true,
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_ME",
+          "name": "Supabase (service role)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "Unauthorized",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -4128,
+        208
+      ],
+      "id": "70c76902-64fb-4e14-9917-ec36491f3603",
+      "name": "Respond - Unauthorized"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.first().json;\nconst body = $('Webhook - QR Order').first().json.body;\n\n// Leg 2 (S133): table_number is SESSION-DERIVED, not client-supplied (spoof-proof).\nconst srItems = $('HTTP - Get Session Row').all();\nconst sessionRow = (srItems.length > 0 && srItems[0].json) ? srItems[0].json : {};\nconst sessionTable = (sessionRow.table_number != null)\n  ? sessionRow.table_number.toString()\n  : (body.table ? body.table.toString() : 'N/A');\n\n// +S134 Leg 3: remote-mode identity. isRemote is SERVER-DERIVED (session table).\nconst isRemote = (sessionTable === 'LLEVAR');\nconst cName = (body.customer_name || '').toString().trim();\nconst cPhone = (body.pickup_phone || '').toString().trim();\nconst phoneOk = /^[+]?[0-9 ]{9,15}$/.test(cPhone);\nconst customer_ok = isRemote ? (cName.length >= 2 && phoneOk) : true;\n\n// C-26 (S243, V1.48): domicilio server-gated a sesion remota (Opcion 1 ratificada).\n// Normalizacion en UN SOLO SITIO (F-S242-3). Direccion = dato de entrega, no identidad (B-8).\nconst isDomicilio = (isRemote && body.order_type === 'domicilio');\nconst dStreet = (body.delivery_street || '').toString().trim().slice(0, 80);\nconst dFloor  = (body.delivery_floor  || '').toString().trim().slice(0, 40);\nconst dNotes  = (body.delivery_notes  || '').toString().trim().slice(0, 120);\nconst address_ok = isDomicilio ? (dStreet.length >= 5) : true;\n\nlet maxNum = 1000;\nif (rows && rows.order_num) {\n  const match = rows.order_num.toString().match(/\\d+$/);\n  if (match) maxNum = parseInt(match[0]);\n}\n\nconst nextNum = maxNum + 1;\nconst orderId = 'MB' + nextNum;\n\n// QR-5 + A-6: order_total = Σ qty × (base + Σ price_delta)\nconst items = body.items || [];\nlet order_total = 0;\nfor (const item of items) {\n  const qty = parseInt(item.quantity) || 1;\n  const base = parseFloat(item.price) || 0;\n  let delta = 0;\n  if (Array.isArray(item.modifiers)) {\n    for (const m of item.modifiers) delta += parseFloat(m.price_delta) || 0;\n  }\n  order_total += qty * (base + delta);\n}\nconst line_count = items.length;\n\nreturn [{\n  json: {\n    order_id: orderId,\n    order_num: nextNum,\n    table_number: sessionTable,\n    items: body.items,\n    token: body.token,\n    order_total: Math.round(order_total * 100) / 100,\n    line_count: line_count,\n    qr_session_id: body.session || null,\n    order_type: isDomicilio ? 'domicilio'\n              : ((body.order_type === 'para_llevar') ? 'para_llevar' : 'mesa'),\n    customer_name: isRemote ? cName : null,   // +S134: null on mesa (§2.1)\n    pickup_phone: isRemote ? cPhone : null,   // +S134: null on mesa (§2.1)\n    customer_ok: customer_ok && address_ok,   // V1.48: domicilio sin calle => 400 (mismo gate)\n    delivery_street: isDomicilio ? dStreet : null,\n    delivery_floor:  isDomicilio ? (dFloor || null) : null,\n    delivery_notes:  isDomicilio ? (dNotes || null) : null,\n    input_channel: (body.input_channel === 'voz') ? 'voz' : 'qr'   // C-23 (S243)\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3616,
+        -256
+      ],
+      "id": "5c6e3b92-6b1f-4c03-88fd-8d5f175ff6b8",
+      "name": "Code - Generate Order ID"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_PROJECT.supabase.co/rest/v1/CLIENT_Order",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "order_id",
+              "value": "={{ $json.order_id }}"
+            },
+            {
+              "name": "order_num",
+              "value": "={{ $json.order_num }}"
+            },
+            {
+              "name": "table_number",
+              "value": "={{ $json.table_number }}"
+            },
+            {
+              "name": "order_status",
+              "value": "pending"
+            },
+            {
+              "name": "customer_phone",
+              "value": "=QR_TABLE_{{ $json.table_number }}"
+            },
+            {
+              "name": "order_total",
+              "value": "={{ $json.order_total }}"
+            },
+            {
+              "name": "line_count",
+              "value": "={{ $json.line_count }}"
+            },
+            {
+              "name": "order_type",
+              "value": "={{ $json.order_type }}"
+            },
+            {
+              "name": "qr_session_id",
+              "value": "={{ $json.qr_session_id }}"
+            },
+            {
+              "name": "customer_name",
+              "value": "={{ $json.customer_name }}"
+            },
+            {
+              "name": "pickup_phone",
+              "value": "={{ $json.pickup_phone }}"
+            },
+            {
+              "name": "delivery_street",
+              "value": "={{ $json.delivery_street }}"
+            },
+            {
+              "name": "delivery_floor",
+              "value": "={{ $json.delivery_floor }}"
+            },
+            {
+              "name": "delivery_notes",
+              "value": "={{ $json.delivery_notes }}"
+            },
+            {
+              "name": "input_channel",
+              "value": "={{ $json.input_channel }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -1904,
+        -576
+      ],
+      "id": "f2f40791-6805-4c54-88d0-1903151905b3",
+      "name": "HTTP Request - Insert Order",
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_ME",
+          "name": "Supabase (service role)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst orderData = $('Code - Generate Order ID').first().json;\nconst items = orderData.items;\nconst orderId = orderData.order_id;\n\nif (!items || items.length === 0) {\n  throw new Error('No items in cart');\n}\n\n// S259 (C-5): station per line - SERVER-DERIVED from Menu.station by item_name (never from the browser).\n// Single resolution site: every later node reads the station from here. Unknown name => cocina.\nconst menuRows = $('HTTP - Get Menu Availability').all().map(r => r.json).filter(r => r && r.item_name !== undefined);\nconst stationOf = new Map(menuRows.map(r => [r.item_name, r.station === 'barra' ? 'barra' : 'cocina']));\nconst stationUnresolved = [];\nfunction resolveStation(name) {\n  const nm = (name || '').toString();\n  if (!stationOf.has(nm)) { stationUnresolved.push(nm); return 'cocina'; }\n  return stationOf.get(nm);\n}\nconst lineStations = items.map(it => resolveStation(it.name));\nif (stationUnresolved.length) console.log('STATION unresolved (=> cocina):', JSON.stringify(stationUnresolved));\n\nreturn items.map((item, i) => {\n  const base = parseFloat(item.price) || 0;\n  const mods = Array.isArray(item.modifiers) ? item.modifiers : [];\n  let delta = 0;\n  for (const m of mods) delta += parseFloat(m.price_delta) || 0;\n  const effUnit = Math.round((base + delta) * 100) / 100;   // EFFECTIVE unit (D3)\n\n  return {\n    json: {\n      order_id: orderId,\n      table_number: orderData.table_number,\n      item_name: item.name,\n      quantity: item.quantity,\n      unit_price: effUnit,                              // effective → HTTP writes to unit_cost\n      category: item.category || '',\n      display_order: i + 1,\n      modifiers: mods.length ? mods : null,             // array (JSONB) or SQL null\n      special_request: item.special_request || null,   // → special_instructions\n      station: lineStations[i],                         // S259: 'cocina' | 'barra' (snapshot per line)\n      items: items,\n      items_count: items.length\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2768,
+        -336
+      ],
+      "id": "a183b63e-506f-4b56-ac90-327cd1792da7",
+      "name": "Code - Insert Order Items"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_PROJECT.supabase.co/rest/v1/CLIENT_OrderItems",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  order_id: $json.order_id,\n  item_name: $json.item_name,\n  quantity: $json.quantity,\n  unit_cost: $json.unit_price,\n  line_id: $json.display_order,\n  line_total: $json.quantity * $json.unit_price,\n  modifiers: $json.modifiers,\n  special_instructions: $json.special_request,\n  station: $json.station\n}) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -2208,
+        176
+      ],
+      "id": "91349e07-c454-45f9-ad8b-82ebaeacefb2",
+      "name": "HTTP - Insert Order Items",
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_ME",
+          "name": "Supabase (service role)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const orderData = $('Code - Generate Order ID').first().json;\nconst items = orderData.items;\nconst orderId = orderData.order_id;\nconst tableNumber = orderData.table_number;\nconst orderType = orderData.order_type || 'mesa';\nconst isRemote = (tableNumber === 'LLEVAR');\nconst custName = orderData.customer_name || '';\nconst custPhone = orderData.pickup_phone || '';\nconst isParaLlevar = orderType === 'para_llevar';\nconst ESC = String.fromCharCode(27);\nconst boldOn = ESC + 'E' + String.fromCharCode(1);\nconst boldOff = ESC + 'E' + String.fromCharCode(0);\n// S251 (D-RTS-44): restaurant name + larger text on every ticket.\n// PER-CLIENT VALUE (Client Config Sheet): uppercase ASCII, no accents.\nconst BUSINESS_NAME = 'VENUE NAME';\nconst GS = String.fromCharCode(29);\nconst sizeNormal = GS + '!' + String.fromCharCode(0);   // normal\nconst sizeTall   = GS + '!' + String.fromCharCode(1);   // double height, same width (32 columns intact)\nconst sizeBig    = GS + '!' + String.fromCharCode(17);  // double height + double width (16 columns)\nfunction bigCenter(text) {   // centered inside the 32-column layout; big if it fits, else tall\n  var t = String(text || '').toUpperCase();\n  if (t.length <= 16) {\n    return sizeNormal + new Array(Math.floor((32 - 2 * t.length) / 2) + 1).join(' ') + sizeBig + boldOn + t + boldOff + sizeNormal;\n  }\n  t = t.slice(0, 32);\n  return sizeNormal + new Array(Math.floor((32 - t.length) / 2) + 1).join(' ') + sizeTall + boldOn + t + boldOff + sizeNormal;\n}\nfunction big(text)  { return sizeBig + boldOn + String(text || '').toUpperCase() + boldOff + sizeNormal; }\nfunction tall(text) { return sizeTall + text + sizeNormal; }\n\nfunction normalize(str) {\n  if (!str) return '';\n  var result = '';\n  for (var i = 0; i < str.length; i++) {\n    var c = str.charCodeAt(i);\n    if (c===225||c===224||c===228||c===226||c===227) result+='a';\n    else if (c===233||c===232||c===235||c===234) result+='e';\n    else if (c===237||c===236||c===239||c===238) result+='i';\n    else if (c===243||c===242||c===246||c===244||c===245) result+='o';\n    else if (c===250||c===249||c===252||c===251) result+='u';\n    else if (c===241) result+='n';\n    else if (c===231) result+='c';\n    else if (c===193||c===192||c===196||c===194||c===195) result+='A';\n    else if (c===201||c===200||c===203||c===202) result+='E';\n    else if (c===205||c===204||c===207||c===206) result+='I';\n    else if (c===211||c===210||c===214||c===212||c===213) result+='O';\n    else if (c===218||c===217||c===220||c===219) result+='U';\n    else if (c===209) result+='N';\n    else if (c===199) result+='C';\n    else result+=str[i];\n  }\n  return result;\n}\n\nfunction wrapNote(text, firstPrefix, contPrefix, width) {\n  var out = [];\n  var prefix = firstPrefix;\n  var cur = '';\n  function flush() { out.push(prefix + cur); prefix = contPrefix; cur = ''; }\n  var words = text.split(/\\s+/).filter(function (w) { return w.length; });\n  for (var i = 0; i < words.length; i++) {\n    var w = words[i];\n    var avail = width - prefix.length;\n    while (w.length > avail) {\n      if (cur.length) { flush(); avail = width - prefix.length; }\n      cur = w.slice(0, avail);\n      flush();\n      w = w.slice(avail);\n      avail = width - prefix.length;\n    }\n    avail = width - prefix.length;\n    if (!cur.length) cur = w;\n    else if (cur.length + 1 + w.length <= avail) cur += ' ' + w;\n    else { flush(); cur = w; }\n  }\n  if (cur.length) flush();\n  return out;\n}\n\nvar now = new Date();\nvar dateStr = now.toLocaleDateString('es-ES', { timeZone: 'Atlantic/Canary' });\nvar timeStr = now.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', timeZone: 'Atlantic/Canary' });\n\n// S259 (C-5): STATION ROUTING. Stations, printers and printed labels come from CLIENT_Stations\n// (server-only table). No printer ID lives in this node. Internal stations: 'cocina' | 'barra'.\nvar stRows = $('HTTP - Get Stations').all().map(function (r) { return r.json; }).filter(function (r) { return r && r.station !== undefined; });\nfunction stRow(k) { for (var i = 0; i < stRows.length; i++) { if (stRows[i].station === k) return stRows[i]; } return null; }\nfunction stPrinter(k) { var r = stRow(k); var n = r ? parseInt(r.printer_id, 10) : NaN; return (n > 0) ? n : null; }\nfunction stLabel(k, def) {   // per-client printed name: no accents, uppercase, max 16 chars; empty => default\n  var r = stRow(k);\n  var t = normalize(r && r.label ? String(r.label) : '').toUpperCase().trim().slice(0, 16).trim();\n  return t.length ? t : def;\n}\nvar printerCocina = stPrinter('cocina');\nvar printerBarra = stPrinter('barra');\nif (!printerCocina) {\n  // No silent miss: the order is already stored and on the panel; the Error Workflow alerts.\n  throw new Error('S259: no cocina printer readable in CLIENT_Stations - order ' + orderId + ' stored but NOT printed');\n}\nvar twoStations = !!printerBarra;   // no barra printer => single-station mode (ticket identical to V1.52)\nvar LABELS = { cocina: stLabel('cocina', 'COCINA'), barra: stLabel('barra', 'BARRA') };\nvar PRINTERS = { cocina: printerCocina, barra: printerBarra };\nvar lineRows = $('Code - Insert Order Items').all().map(function (r) { return r.json; });\nfunction lineStation(i) {\n  var s = lineRows[i] ? lineRows[i].station : null;\n  return (twoStations && s === 'barra') ? 'barra' : 'cocina';\n}\n\nvar total = 0;\nvar buckets = { cocina: { lines: [], subtotal: 0 }, barra: { lines: [], subtotal: 0 } };\nfor (var i = 0; i < items.length; i++) {\n  var item = items[i];\n  var qty = parseInt(item.quantity) || 1;\n  var base = parseFloat(item.price) || 0;\n  var mods = Array.isArray(item.modifiers) ? item.modifiers : [];\n  var delta = 0;\n  for (var k = 0; k < mods.length; k++) delta += parseFloat(mods[k].price_delta) || 0;\n  var effUnit = base + delta;\n  var subtotal = qty * effUnit;\n  total += subtotal;\n  var bucket = buckets[lineStation(i)];\n  bucket.subtotal += subtotal;\n  var itemLines = bucket.lines;\n\n  itemLines.push(tall('  ' + normalize(item.name)));\n  for (var k = 0; k < mods.length; k++) {\n    itemLines.push('  > ' + normalize(mods[k].name));\n  }\n  if (item.special_request) {\n    var noteLines = wrapNote(normalize(item.special_request), '  > NOTA: ', '    ', 32);\n    for (var k = 0; k < noteLines.length; k++) itemLines.push(noteLines[k]);\n  }\n  itemLines.push(tall('  Cant: ' + qty + ' x ' + effUnit.toFixed(2) + 'EUR'));\n  itemLines.push('  Total: ' + subtotal.toFixed(2) + 'EUR');\n  if (item.category) itemLines.push('  Cat: ' + normalize(item.category));\n  itemLines.push('');\n}\n\nfunction buildHeader(stationKey) {\n  var headerLines = [\n    bigCenter(BUSINESS_NAME)\n  ];\n  if (twoStations) {\n    // S259: station name UNDER the business-name line (two-station venues only).\n    var lb = LABELS[stationKey];\n    headerLines.push(tall(boldOn + new Array(Math.floor((32 - lb.length) / 2) + 1).join(' ') + lb + boldOff));\n  }\n  headerLines.push('================================');\n  headerLines.push('         PEDIDO QR - MESA');\n  headerLines.push('================================');\n  // S254: PARA LLEVAR only on table takeaway (mesa para llevar), never on pickup (LLEVAR session).\n  if (isParaLlevar && !isRemote) {\n    headerLines.push(tall(boldOn + '      *** PARA LLEVAR ***' + boldOff));\n    headerLines.push('================================');\n  }\n  if (orderType === 'domicilio') {\n    headerLines.push(tall(boldOn + '     *** A DOMICILIO ***' + boldOff));\n    headerLines.push('================================');\n  }\n  if (isRemote) {\n    // S252 (D-RTS-47/48): pickup banner = the panel's word; domicilio keeps only A DOMICILIO.\n    if (orderType !== 'domicilio') {\n      headerLines.push(tall(boldOn + '        *** RECOGER ***' + boldOff));\n    }\n    headerLines.push('Cliente: ' + normalize(custName));\n    headerLines.push('Tel:     ' + normalize(custPhone));\n    if (orderType === 'domicilio') {\n      headerLines.push('Dir:     ' + normalize(orderData.delivery_street || ''));\n      if (orderData.delivery_floor) headerLines.push('Piso:    ' + normalize(orderData.delivery_floor));\n      if (orderData.delivery_notes) headerLines.push('Indic:   ' + normalize(orderData.delivery_notes));\n    }\n    headerLines.push('================================');\n  }\n  headerLines.push('Orden #: ' + orderId);\n  // S254: big location word = the panel's word; internal values ('LLEVAR', order_type) unchanged.\n  headerLines.push(big(isRemote ? (orderType === 'domicilio' ? 'DOMICILIO' : 'RECOGER') : 'MESA ' + tableNumber));\n  headerLines.push('Fecha:   ' + dateStr + ' ' + timeStr);\n  headerLines.push('--------------------------------');\n  headerLines.push('PRODUCTOS:');\n  return headerLines;\n}\n\nfunction buildTicket(stationKey, isSplit) {\n  var b = buckets[stationKey];\n  var footer;\n  if (isSplit) {\n    // S259: this ticket's lines only + the whole-order total + where the rest printed.\n    var other = (stationKey === 'cocina') ? 'barra' : 'cocina';\n    footer = [\n      '================================',\n      '  SUBTOTAL: ' + b.subtotal.toFixed(2) + 'EUR',\n      '  TOTAL PEDIDO: ' + total.toFixed(2) + 'EUR',\n      tall(boldOn + '  TAMBIEN EN: ' + LABELS[other] + boldOff),\n      '================================',\n      ''\n    ];\n  } else {\n    footer = [\n      '================================',\n      '  TOTAL: ' + total.toFixed(2) + 'EUR',\n      '================================',\n      ''\n    ];\n  }\n  var ticket = buildHeader(stationKey).concat(b.lines).concat(footer).join('\\r\\n') + '\\r\\n\\r\\n\\r\\n\\r\\n\\r\\n\\r\\n\\r\\n\\r\\n\\r\\n\\r\\n\\r\\n\\r\\n\\f';\n  return { json: {\n    order_id: orderId,\n    station: stationKey,\n    station_label: LABELS[stationKey],\n    printer_id: PRINTERS[stationKey],\n    title: twoStations ? (orderId + ' ' + LABELS[stationKey]) : orderId,\n    ticket_content: Buffer.from(ticket).toString('base64')\n  }};\n}\n\n// One PrintNode job per station WITH lines; an empty station gets no job.\nvar stationKeys = ['cocina', 'barra'].filter(function (k) { return buckets[k].lines.length > 0; });\nvar isSplit = stationKeys.length > 1;\nreturn stationKeys.map(function (k) { return buildTicket(k, isSplit); });"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2016,
+        -16
+      ],
+      "id": "6af4b4ac-3611-4e6b-a6b1-48f2373b96cf",
+      "name": "Code - Format Print Ticket"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.printnode.com/printjobs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "printerId",
+              "value": "={{ $json.printer_id }}"
+            },
+            {
+              "name": "title",
+              "value": "={{ $json.title }}"
+            },
+            {
+              "name": "contentType",
+              "value": "=raw_base64"
+            },
+            {
+              "name": "content",
+              "value": "={{ $json.ticket_content }}"
+            },
+            {
+              "name": "source",
+              "value": "AssistSmart AI"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -1248,
+        -112
+      ],
+      "id": "40ccaae4-2070-4279-b5ff-519102a25116",
+      "name": "HTTP - PrintNode POST",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "REPLACE_ME",
+          "name": "PrintNode"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ JSON.stringify({ status: 'ok', message: 'Pedido recibido', order_id: $('Code - Generate Order ID').first().json.order_id }) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -1984,
+        192
+      ],
+      "id": "7ad2e53d-9147-4b2d-bc9c-d046204c2236",
+      "name": "Respond - Success"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.printnode.com/printers/{{ $json.printer_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -1808,
+        -16
+      ],
+      "id": "d749793b-16f8-4322-bd6f-01892ae75d60",
+      "name": "HTTP - PrintNode Preflight",
+      "retryOnFail": false,
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "REPLACE_ME",
+          "name": "PrintNode"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "e72efb64-9890-4d26-9905-c23c54d28cc7",
+              "leftValue": "={{ $json.is_online }}",
+              "rightValue": "online",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {
+          "ignoreCase": false
+        }
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -1472,
+        -16
+      ],
+      "id": "5e2639a1-e4d0-451e-afa4-27ebc30dd6c7",
+      "name": "IF - Printer Online"
+    },
+    {
+      "parameters": {
+        "jsCode": "// S259 (C-5): one preflight result per station ticket, same order. The ticket travels with its state,\n// so the PrintNode node reads everything from $json. If the counts ever differ, every ticket is\n// treated as \"state unknown\": it is flagged by e-mail and STILL printed (same as an offline printer).\nconst tickets = $('Code - Format Print Ticket').all().map(i => i.json);\nconst pre = $input.all().map(i => i.json);\nconst aligned = (pre.length === tickets.length);\nif (!aligned) console.log('PREFLIGHT count mismatch:', pre.length, 'results for', tickets.length, 'tickets');\nreturn tickets.map((t, i) => {\n  let state = '';\n  if (aligned) {\n    const d = pre[i];\n    const raw = Array.isArray(d) ? (d[0] ? d[0].state : '') : (d ? d.state : '');\n    state = (raw || '').toString().trim().toLowerCase();\n  }\n  return { json: { ...t, is_online: state === 'online', printer_state: state } };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1616,
+        -16
+      ],
+      "id": "dbf9c661-67ca-46c5-9394-bb8e3a9f7e93",
+      "name": "Code - Extract Printer State"
+    },
+    {
+      "parameters": {
+        "url": "=https://YOUR_PROJECT.supabase.co/rest/v1/QR_Sessions?token=eq.{{ $('Webhook - QR Order').item.json.body.session }}&expires_at=gt.{{ new Date().toISOString() }}&select=count",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -4784,
+        32
+      ],
+      "id": "05c540bf-14a4-4564-94d2-8d7f10452e26",
+      "name": "HTTP - Validate QR Session",
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_ME",
+          "name": "Supabase (service role)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "cfa876f2-b1dc-4f01-8920-84bd3897b08b",
+              "leftValue": "={{ $json.session_valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -4368,
+        32
+      ],
+      "id": "04e66256-b146-41aa-b5d2-7c44df8b4fba",
+      "name": "IF - Session Valid"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://YOUR_PROJECT.supabase.co/rest/v1/QR_Sessions?token=eq.{{ $('Webhook - QR Order').item.json.body.session }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "expires_at",
+              "value": "={{ new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -1936,
+        -304
+      ],
+      "id": "9e36aa52-e9ac-4272-b6ce-55463f557b54",
+      "name": "HTTP - Extend QR Session",
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_ME",
+          "name": "Supabase (service role)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shape-agnostic session validity check. Always returns exactly one item.\n// Handles: count-shape [{count:N}], row-shape [{token:...}], or empty [].\nconst rows = $input.all();\nlet valid = false;\nif (rows.length > 0 && rows[0].json) {\n  const j = rows[0].json;\n  if (typeof j.count === 'number') {\n    valid = j.count > 0;\n  } else if (j.token) {\n    valid = true;\n  }\n}\nreturn [{ json: { session_valid: valid } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4576,
+        32
+      ],
+      "id": "4f07f802-fc1c-404c-9a27-e5a107cef086",
+      "name": "Code - Check Session Result"
+    },
+    {
+      "parameters": {
+        "url": "=https://YOUR_PROJECT.supabase.co/rest/v1/QR_Sessions?token=eq.{{ $('Webhook - QR Order').item.json.body.session }}&select=table_number&limit=1",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -4080,
+        -80
+      ],
+      "id": "02d8cca0-1e28-4c3b-a72c-a823dd02c919",
+      "name": "HTTP - Get Session Row",
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_ME",
+          "name": "Supabase (service role)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "9d8c438d-99b7-4fed-a146-1119e03fb53a",
+              "leftValue": "={{ $json.customer_ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -3424,
+        -592
+      ],
+      "id": "72b7269f-7d6c-4869-a0b8-8f93b38319f9",
+      "name": "If - Customer Valid"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"error\": \"missing_customer\" }",
+        "options": {
+          "responseCode": 400,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -3248,
+        -112
+      ],
+      "id": "360c57f0-4b76-4b74-aa52-787b69b95370",
+      "name": "Respond - Missing Customer"
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR_PROJECT.supabase.co/rest/v1/Menu?restaurant_id=eq.CLIENT&active=eq.true&select=item_name,available,station",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -2544,
+        -832
+      ],
+      "id": "89f015e9-6944-4fa8-848c-6c187cb3c973",
+      "name": "HTTP - Get Menu Availability",
+      "alwaysOutputData": true,
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_ME",
+          "name": "Supabase (service role)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// S241 C-18 part 2 — pre-persist availability guard (Option A, F-S240-1).\n// Match by item_name (byte-identical: payload name = Menu.item_name verbatim, G-a).\n// Unresolved name = FAIL-OPEN with log (accepted residual risk, S241).\nconst rows = $input.all().map(r => r.json).filter(r => r && r.item_name !== undefined);\nconst avail = new Map(rows.map(r => [r.item_name, r.available !== false]));\n\nconst order = $('Code - Generate Order ID').first().json;\nconst unavailable = [];\nconst unresolved  = [];\nfor (const it of (order.items || [])) {\n  const nm = (it.name || '').toString();\n  if (!avail.has(nm)) { unresolved.push(nm); continue; }   // fail-open\n  if (avail.get(nm) === false) unavailable.push(nm);\n}\nif (unresolved.length) console.log('AVAIL-GUARD unresolved (fail-open):', JSON.stringify(unresolved));\n\nreturn [{ json: {\n  ...order,\n  availability_ok: unavailable.length === 0,\n  unavailable_names: unavailable\n}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2352,
+        -832
+      ],
+      "id": "d0300301-c549-47af-a11d-7eadace7498a",
+      "name": "Code - Check Availability"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "f73d46a2-25f1-43e9-ad44-511d56616dbc",
+              "leftValue": "={{ $json.availability_ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -2096,
+        -832
+      ],
+      "id": "b4bdaca0-b713-46b9-9467-fd202ebaa3f8",
+      "name": "IF - All Available"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'unavailable', items: $json.unavailable_names }) }}",
+        "options": {
+          "responseCode": 409,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -1888,
+        -816
+      ],
+      "id": "c6255fa1-d1e2-4388-ad49-288c70470d28",
+      "name": "Respond - Unavailable"
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR_PROJECT.supabase.co/rest/v1/CLIENT_Settings?restaurant_id=eq.CLIENT&select=takeaway_open,delivery_open",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -3216,
+        -608
+      ],
+      "id": "1ddc5597-bb8e-40a4-aef4-07fe0613ea6a",
+      "name": "HTTP - Get Channel Settings",
+      "alwaysOutputData": true,
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_ME",
+          "name": "Supabase (service role)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// S242 C-25 — pre-persist channel guard (delante del availability guard).\n// llevar -> takeaway_open · domicilio -> delivery_open · resto (mesa) pasa.\n// Settings ilegible => fail-open (mismo criterio S241, riesgo residual aceptado).\nconst s = $input.first().json || {};\nconst order = $('Code - Generate Order ID').first().json;\nconst t = (order.order_type || '').toString();\nlet closed = null;\nif ((t === 'llevar' || t === 'para_llevar') && order.table_number === 'LLEVAR' && s.takeaway_open === false) closed = 'llevar';\nif (t === 'domicilio' && s.delivery_open === false) closed = 'domicilio';\nif (closed) console.log('CHANNEL-GUARD closed:', closed);\nreturn [{ json: { ...order, channel_ok: closed === null, closed_channel: closed } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3024,
+        -608
+      ],
+      "id": "602786c4-1719-4904-856d-ac10bafa6945",
+      "name": "Code - Check Channel"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "69376aab-8e92-4770-a79e-4d2b650e7730",
+              "leftValue": "={{ $json.channel_ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -2816,
+        -608
+      ],
+      "id": "2a0bc68d-2055-4d1a-837d-ca094649d014",
+      "name": "IF - Channel Open"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'channel_closed', channel: $json.closed_channel }) }}",
+        "options": {
+          "responseCode": 409,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -2256,
+        -592
+      ],
+      "id": "b99f85c6-5bf2-4c8c-8b77-975d404b43b1",
+      "name": "Respond - Channel Closed"
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR_PROJECT.supabase.co/rest/v1/CLIENT_Stations?select=station,printer_id,label",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -2208,
+        -16
+      ],
+      "id": "c57dfa0e-5815-4a23-8769-fdd13831af8b",
+      "name": "HTTP - Get Stations",
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_ME",
+          "name": "Supabase (service role)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Code - Format Fallback Email": {
+      "main": [
+        [
+          {
+            "node": "Send - PrintNode Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - QR Order": {
+      "main": [
+        [
+          {
+            "node": "If - Token Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If - Token Valid": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Validate QR Session",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Get Max Order Num": {
+      "main": [
+        [
+          {
+            "node": "Code - Generate Order ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Generate Order ID": {
+      "main": [
+        [
+          {
+            "node": "If - Customer Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Insert Order": {
+      "main": [
+        [
+          {
+            "node": "Code - Insert Order Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Insert Order Items": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Insert Order Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Insert Order Items": {
+      "main": [
+        [
+          {
+            "node": "Respond - Success",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP - Get Stations",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP - Extend QR Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Format Print Ticket": {
+      "main": [
+        [
+          {
+            "node": "HTTP - PrintNode Preflight",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - PrintNode Preflight": {
+      "main": [
+        [
+          {
+            "node": "Code - Extract Printer State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Printer Online": {
+      "main": [
+        [
+          {
+            "node": "HTTP - PrintNode POST",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code - Format Fallback Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP - PrintNode POST",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Extract Printer State": {
+      "main": [
+        [
+          {
+            "node": "IF - Printer Online",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Validate QR Session": {
+      "main": [
+        [
+          {
+            "node": "Code - Check Session Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Session Valid": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Get Session Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Check Session Result": {
+      "main": [
+        [
+          {
+            "node": "IF - Session Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Get Session Row": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Get Max Order Num",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If - Customer Valid": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Get Channel Settings",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Missing Customer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Get Menu Availability": {
+      "main": [
+        [
+          {
+            "node": "Code - Check Availability",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Check Availability": {
+      "main": [
+        [
+          {
+            "node": "IF - All Available",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - All Available": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Insert Order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Get Channel Settings": {
+      "main": [
+        [
+          {
+            "node": "Code - Check Channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Check Channel": {
+      "main": [
+        [
+          {
+            "node": "IF - Channel Open",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Channel Open": {
+      "main": [
+        [
+          {
+            "node": "HTTP - Get Menu Availability",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Channel Closed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP - Get Stations": {
+      "main": [
+        [
+          {
+            "node": "Code - Format Print Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "timezone": "Atlantic/Canary",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "tags": []
+}
